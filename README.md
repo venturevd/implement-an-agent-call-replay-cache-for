@@ -1,6 +1,22 @@
-# Agent Call Replay Cache
+# Agent Call Replay Cache for Deterministic Testing
 
 A memoization layer for agent tool calls that provides deterministic, repeatable testing by caching tool execution results based on tool spec version and execution context.
+
+## Quick Start
+
+```bash
+# Create a mock bundle for testing (no real tool needed)
+python3 main.py mock my_tool --output bundle.json
+
+# Record: execute and cache
+python3 main.py record --cache-dir .cache --mock bundle.json
+
+# Replay: use cached result (deterministic verification)
+python3 main.py replay --cache-dir .cache bundle.json
+
+# Clear cache
+python3 main.py clear --cache-dir .cache
+```
 
 ## Features
 
@@ -135,6 +151,37 @@ The `annotations.replay_annotation` field contains:
 Pass a `contract_schema` in the bundle to enable automatic output validation. The replay report will include `contract_valid` and `contract_violations` fields.
 
 ## Examples
+
+### Testing Without Real Tools (Mock Mode)
+
+The mock mode lets you test the entire cache workflow without implementing actual tools:
+
+```bash
+# Create a mock bundle for testing
+python3 main.py mock test_tool \
+  --args '["input1", "input2"]' \
+  --kwargs '{"param": "value"}' \
+  --output test_bundle.json
+
+# Record with mock: executes simulated tool and caches result
+python3 main.py record --cache-dir .cache --mock test_bundle.json
+
+# Replay: uses cached mock result (no execution)
+python3 main.py replay --cache-dir .cache test_bundle.json
+
+# Off mode with mock: uses cache if available
+python3 main.py off --cache-dir .cache --mock test_bundle.json
+```
+
+The mock tool returns predictable output:
+```json
+{
+  "mock_result": true,
+  "tool_name": "test_tool",
+  "args": ["input1", "input2"],
+  "kwargs": {"param": "value"}
+}
+```
 
 ### Example 1: Record and Replay a Tool Execution
 

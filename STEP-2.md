@@ -1,18 +1,14 @@
-# Step 2: Create Tests for Cache Utility
+# Step 2: Documentation
 
-**File to create:** `main.py`
-**Estimated size:** ~200 lines
+**File to create:** `README.md`
+**Estimated size:** ~30 lines
+
+**Depends on:** STEP-1.md (those files should already exist)
 
 ## Instructions
 
-Write unit tests for the cache utility that verify:
-1. Cache key generation is stable and deterministic
-2. Tool results are correctly stored and retrieved
-3. Error handling works as expected
-4. Cache persistence works correctly
-
-Use pytest framework and include assertions for all test cases.
+Write a README.md for this tool. Title: Implement an Agent Call Replay Cache for Deterministic Testing. Include: what it does, how to install, how to use, example usage.
 
 ## Verification
 
-Run: `python3 main.py --help`
+Run: `cat README.md`

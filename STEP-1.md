@@ -1,18 +1,14 @@
-# Step 1: Create Cache Utility Core
+# Step 1: Core: Implement an Agent Call Replay Cache for
 
 **File to create:** `main.py`
-**Estimated size:** ~200 lines
+**Estimated size:** ~120 lines
 
 ## Instructions
 
-Write a Python script that implements a cache utility for agent tool calls. The utility should:
-1. Accept a tool-call request, tool spec version identifier, and execution context hash as input
-2. Generate a stable cache key from these inputs
-3. Store/retrieve tool result payloads, stderr/stdout snippets, and metadata
-4. Use a simple file-based cache system for persistence
-5. Include basic error handling and validation
-
-The script should have a CLI interface with --help documentation.
+Write a Python script that: Build a small utility/library that sits between agent orchestration and tool execution to provide deterministic, memoized replays of tool calls during testing and debugging. It will:
+- Accept a tool-call request + the tool spec version identifier (from agent-tool-spec) and an execution context hash (env vars / model id / seed if provided).
+- Produce a stable cache key and store/retrieve the tool result payload, stderr/stdout snippets, and any structured metadata needed for diffing.
+- Offer a “re
 
 ## Verification
 

@@ -17,12 +17,19 @@ Usage:
 
     # Generate a cache key for a given input
     python3 main.py key tool_call_bundle.json
+
+    # Clear all cache entries
+    python3 main.py clear --cache-dir .cache
+
+    # Create a mock bundle for testing
+    python3 main.py mock <tool_name> [args_json] [kwargs_json] --output bundle.json
 """
 from __future__ import annotations
 import argparse
 import hashlib
 import json
 import sys
+import shutil
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -119,9 +126,9 @@ class ReplayReport:
     cache_key: str
     output: Any
     error: str | None = None
-    was_replayed: bool = False  # True if from cache, False if freshly executed
+    was_replayed: bool = False
     duration_ms: int = 0
-    contract_valid: bool | None = None  # None if no contract to validate
+    contract_valid: bool | None = None
     contract_violations: list[str] = field(default_factory=list)
     annotations: dict[str, Any] = field(default_factory=dict)
 
@@ -161,7 +168,6 @@ class CacheKeyGenerator:
         Returns:
             16-character hex cache key
         """
-        # Build canonical representation for hashing
         canonical = {
             "tool": bundle.tool_name,
             "version": bundle.tool_spec_version,
@@ -217,7 +223,6 @@ class FileCache:
 
     def _entry_path(self, cache_key: str) -> Path:
         """Get path to cache entry file."""
-        # Shard by first 2 characters to avoid too many files in one directory
         subdir = self.cache_dir / cache_key[:2]
         subdir.mkdir(exist_ok=True)
         return subdir / f"{cache_key}.json"
@@ -276,25 +281,55 @@ class FileCache:
         self._save_index()
         return True
 
-    def clear(self) -> None:
-        """Clear all cache entries."""
+    def clear(self) -> int:
+        """
+        Clear all cache entries.
+
+        Returns:
+            Number of entries removed (from index)
+        """
+        count = len(self._index)
+
+        # Remove all entry files tracked in the index
         for key in list(self._index.keys()):
             entry_path = self._entry_path(key)
             entry_path.unlink(missing_ok=True)
+
+        # Remove any orphaned entry files in shard directories
+        # (files that exist but are not tracked in the index)
+        for subdir in self.cache_dir.iterdir():
+            if subdir.is_dir():
+                for entry_file in subdir.glob("*.json"):
+                    entry_file.unlink(missing_ok=True)
+
+        # Remove shard subdirectories if empty
+        for subdir in self.cache_dir.iterdir():
+            if subdir.is_dir() and not any(subdir.iterdir()):
+                try:
+                    subdir.rmdir()
+                except OSError:
+                    pass
+
+        # Remove the index file and clear in-memory index
+        self._index_path.unlink(missing_ok=True)
         self._index.clear()
-        self._save_index()
+        return count
 
     def stats(self) -> dict[str, Any]:
         """Get cache statistics."""
         entries = list(self._index.values())
-        total_size = sum(
-            self._entry_path(key).stat().st_size
-            for key in self._index.keys()
-            if self._entry_path(key).exists()
-        )
+        total_size = self._index_path.stat().st_size if self._index_path.exists() else 0
+        entry_files_size = 0
+        for key in self._index.keys():
+            entry_path = self._entry_path(key)
+            if entry_path.exists():
+                entry_files_size += entry_path.stat().st_size
+
         return {
             "entry_count": len(self._index),
-            "total_size_bytes": total_size,
+            "index_size_bytes": total_size,
+            "entries_size_bytes": entry_files_size,
+            "total_size_bytes": total_size + entry_files_size,
             "cache_dir": str(self.cache_dir),
         }
 
@@ -306,8 +341,9 @@ class FileCache:
 class ToolLoader:
     """Loads tool functions for execution."""
 
-    def __init__(self, tool_path: Path | None = None):
+    def __init__(self, tool_path: Path | None = None, mock_mode: bool = False):
         self.tool_path = tool_path
+        self.mock_mode = mock_mode
         self._cache: dict[str, tuple[Any, str]] = {}
 
     def load(self, tool_name: str) -> tuple[Any, str] | None:
@@ -322,19 +358,30 @@ class ToolLoader:
 
         result = None
 
-        # Strategy 1: Load from specified path
-        if self.tool_path and self.tool_path.exists():
-            result = self._load_from_path(tool_name, self.tool_path)
+        if self.mock_mode:
+            # Mock mode: return a simulated tool
+            def mock_tool(*args, **kwargs):
+                return {
+                    "mock_result": True,
+                    "tool_name": tool_name,
+                    "args": list(args),
+                    "kwargs": kwargs,
+                }
+            result = (mock_tool, "mock-v1.0")
+        else:
+            # Strategy 1: Load from specified path
+            if self.tool_path and self.tool_path.exists():
+                result = self._load_from_path(tool_name, self.tool_path)
 
-        # Strategy 2: Try standard import
-        if result is None:
-            result = self._load_from_import(tool_name)
+            # Strategy 2: Try standard import
+            if result is None:
+                result = self._load_from_import(tool_name)
 
-        # Strategy 3: Try local file
-        if result is None and self.tool_path is None and "." not in tool_name:
-            local_path = Path(f"{tool_name}.py")
-            if local_path.exists():
-                result = self._load_from_path(tool_name, local_path)
+            # Strategy 3: Try local file
+            if result is None and self.tool_path is None and "." not in tool_name:
+                local_path = Path(f"{tool_name}.py")
+                if local_path.exists():
+                    result = self._load_from_path(tool_name, local_path)
 
         if result:
             self._cache[tool_name] = result
@@ -351,7 +398,7 @@ class ToolLoader:
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
 
-            # Try exact name
+            # Try exact name first
             if hasattr(module, tool_name):
                 fn = getattr(module, tool_name)
                 if callable(fn):
@@ -368,7 +415,7 @@ class ToolLoader:
                         return (fn, version)
 
             return None
-        except Exception:
+        except Exception as e:
             return None
 
     def _load_from_import(self, tool_name: str) -> tuple[Any, str] | None:
@@ -429,7 +476,6 @@ class ContractValidator:
         """
         violations = []
 
-        # Basic schema structure check
         if not isinstance(schema, dict):
             violations.append("Schema must be a dictionary")
             return False, violations
@@ -534,7 +580,8 @@ class ReplayCache:
                     was_replayed=False,
                     cache_key=cache_key,
                     output=None,
-                    error="Cache miss in replay mode (no stored result)",
+                    error="Cache miss in replay mode (no stored result). "
+                          "Run 'record' mode first to cache this tool call.",
                 )
             return self._build_report_from_cached(cached, cache_key, hit=True)
 
@@ -566,10 +613,17 @@ class ReplayCache:
 
         load_result = self.tool_loader.load(bundle.tool_name)
         if load_result is None:
+            available_tools = self._discover_available_tools()
+            tools_list = "\n  - ".join(available_tools) if available_tools else "none found"
             return CachedResult(
                 bundle=bundle,
                 output=None,
-                error=f"Tool not found: {bundle.tool_name}",
+                error=f"Tool not found: '{bundle.tool_name}'\n\n"
+                      f"Available tools in current environment:\n  - {tools_list}\n\n"
+                      f"To fix this issue:\n"
+                      f"  1. Ensure the tool module exists and is importable\n"
+                      f"  2. Use --tool-path to specify the location of your tool modules\n"
+                      f"  3. Check that the tool has a callable 'main', 'run', or '{bundle.tool_name}' function",
                 cache_key="",
             )
 
@@ -594,6 +648,7 @@ class ReplayCache:
                 cache_key="",
             )
         except Exception as e:
+            import traceback
             return CachedResult(
                 bundle=bundle,
                 output=None,
@@ -603,6 +658,27 @@ class ReplayCache:
                 duration_ms=0,
                 cache_key="",
             )
+
+    def _discover_available_tools(self) -> list[str]:
+        """Discover available tools in the current environment."""
+        tools = []
+
+        # Check current directory for .py files with callable main/run
+        for py_file in Path(".").glob("*.py"):
+            try:
+                import importlib.util
+                spec = importlib.util.spec_from_file_location("_check_tool", py_file)
+                if spec and spec.loader:
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
+                    for attr in ["main", "run", "execute", "tool", "handler"]:
+                        if hasattr(module, attr) and callable(getattr(module, attr)):
+                            tools.append(py_file.stem)
+                            break
+            except Exception:
+                pass
+
+        return tools
 
     def _build_report_from_cached(
         self,
@@ -740,7 +816,7 @@ def cmd_record(args: argparse.Namespace) -> int:
     cache_dir = Path(args.cache_dir)
     tool_path = Path(args.tool_path) if args.tool_path else None
     replay_cache = ReplayCache(cache_dir, mode="record")
-    replay_cache.tool_loader = ToolLoader(tool_path)
+    replay_cache.tool_loader = ToolLoader(tool_path, mock_mode=args.mock)
 
     # Add fresh context if requested
     if args.add_context:
@@ -766,7 +842,11 @@ def cmd_record(args: argparse.Namespace) -> int:
         )
 
     save_report(report, Path(args.output) if args.output else None)
-    return 0 if report.error is None else 1
+
+    if report.error:
+        print(f"Error during execution: {report.error}", file=sys.stderr)
+        return 1
+    return 0
 
 
 def cmd_replay(args: argparse.Namespace) -> int:
@@ -811,7 +891,7 @@ def cmd_off(args: argparse.Namespace) -> int:
     cache_dir = Path(args.cache_dir)
     tool_path = Path(args.tool_path) if args.tool_path else None
     replay_cache = ReplayCache(cache_dir, mode="off")
-    replay_cache.tool_loader = ToolLoader(tool_path)
+    replay_cache.tool_loader = ToolLoader(tool_path, mock_mode=args.mock)
 
     # Add context if requested
     if args.add_context:
@@ -820,7 +900,9 @@ def cmd_off(args: argparse.Namespace) -> int:
     report = replay_cache.process_bundle(bundle)
     save_report(report, Path(args.output) if args.output else None)
 
-    if not report.cache_hit:
+    if report.cache_hit:
+        print(f"Cache hit - replayed result", file=sys.stderr)
+    else:
         print(f"Cache miss - executed tool", file=sys.stderr)
     return 0
 
@@ -877,9 +959,67 @@ def cmd_clear(args: argparse.Namespace) -> int:
     cache_dir = Path(args.cache_dir)
     replay_cache = ReplayCache(cache_dir, mode="off")
 
-    count = len(replay_cache.cache._index)
-    replay_cache.cache.clear()
+    count = replay_cache.cache.clear()
+
+    # Also remove empty shard directories
+    for subdir in cache_dir.iterdir():
+        if subdir.is_dir() and subdir.name != "index.json" and not any(subdir.iterdir()):
+            try:
+                subdir.rmdir()
+            except OSError:
+                pass
+
     print(f"Cleared {count} cache entries from {cache_dir}")
+    return 0
+
+
+def cmd_mock(args: argparse.Namespace) -> int:
+    """Create a mock tool call bundle for testing."""
+    import argparse
+
+    tool_name = args.tool_name
+    spec_version = args.spec_version or "v1.0"
+
+    # Parse optional args and kwargs
+    input_args = []
+    input_kwargs = {}
+    if args.args:
+        try:
+            input_args = json.loads(args.args)
+            if not isinstance(input_args, list):
+                print("Error: --args must be a JSON array", file=sys.stderr)
+                return 1
+        except json.JSONDecodeError as e:
+            print(f"Error parsing --args: {e}", file=sys.stderr)
+            return 1
+
+    if args.kwargs:
+        try:
+            input_kwargs = json.loads(args.kwargs)
+            if not isinstance(input_kwargs, dict):
+                print("Error: --kwargs must be a JSON object", file=sys.stderr)
+                return 1
+        except json.JSONDecodeError as e:
+            print(f"Error parsing --kwargs: {e}", file=sys.stderr)
+            return 1
+
+    bundle = ToolCallBundle(
+        tool_name=tool_name,
+        tool_spec_version=spec_version,
+        input_args=tuple(input_args),
+        input_kwargs=input_kwargs,
+        execution_context={},
+    )
+
+    output_path = Path(args.output)
+    with open(output_path, "w") as f:
+        json.dump(bundle.to_dict(), f, indent=2)
+
+    cache_key = CacheKeyGenerator.generate(bundle)
+    print(f"Created mock bundle: {output_path}")
+    print(f"Cache key: {cache_key}")
+    print(f"\nTo record with mock tool: python3 main.py record --cache-dir .cache --mock {output_path}")
+    print(f"To replay: python3 main.py replay --cache-dir .cache {output_path}")
     return 0
 
 
@@ -891,9 +1031,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Agent Call Replay Cache for deterministic testing",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""""
+        epilog="""
 Examples:
-  # Record: execute tool and cache the result
+  # Record: execute tool and cache result
   python3 main.py record --cache-dir .cache call_bundle.json
 
   # Replay: use cached result only (fails if not cached)
@@ -910,6 +1050,15 @@ Examples:
 
   # Invalidate a specific cache entry
   python3 main.py invalidate --cache-dir .cache abc123def456
+
+  # Clear all cache entries
+  python3 main.py clear --cache-dir .cache
+
+  # Create a mock bundle for testing without real tools
+  python3 main.py mock my_tool --output bundle.json
+
+  # Record with mock tool (no actual tool needed)
+  python3 main.py record --cache-dir .cache --mock bundle.json
         """
     )
 
@@ -930,6 +1079,8 @@ Examples:
                                help="Annotate replay bundle for integration with other tools")
     record_parser.add_argument("--tool-path", type=str,
                                help="Path to tool implementation module for version hash")
+    record_parser.add_argument("--mock", action="store_true",
+                               help="Use mock tool mode (simulates tool execution)")
     record_parser.set_defaults(func=cmd_record)
 
     # Replay command
@@ -956,6 +1107,8 @@ Examples:
                             help="Add environment fingerprint to bundle before execution")
     off_parser.add_argument("--tool-path", type=str,
                             help="Path to tool implementation module for version hash")
+    off_parser.add_argument("--mock", action="store_true",
+                            help="Use mock tool mode (simulates tool execution)")
     off_parser.set_defaults(func=cmd_off)
 
     # Key command
@@ -994,6 +1147,22 @@ Examples:
     )
     clear_parser.add_argument("--cache-dir", default=".cache", help="Cache directory (default: .cache)")
     clear_parser.set_defaults(func=cmd_clear)
+
+    # Mock command
+    mock_parser = subparsers.add_parser(
+        "mock",
+        help="Create a mock bundle for testing without real tools"
+    )
+    mock_parser.add_argument("tool_name", help="Name of the tool to mock")
+    mock_parser.add_argument("--args", type=str, default="[]",
+                             help="JSON array of positional arguments (default: [])")
+    mock_parser.add_argument("--kwargs", type=str, default="{}",
+                             help="JSON object of keyword arguments (default: {})")
+    mock_parser.add_argument("--spec-version", type=str,
+                             help="Tool spec version (default: v1.0)")
+    mock_parser.add_argument("--output", "-o", default="mock_bundle.json",
+                             help="Output bundle file path (default: mock_bundle.json)")
+    mock_parser.set_defaults(func=cmd_mock)
 
     args = parser.parse_args()
 
