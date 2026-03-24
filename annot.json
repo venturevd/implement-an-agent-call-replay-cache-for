@@ -1,0 +1,23 @@
+{
+  "cache_hit": false,
+  "was_replayed": false,
+  "cache_key": "356638f1f8d1f3fb",
+  "duration_ms": 0,
+  "contract_valid": true,
+  "contract_violations": [],
+  "annotations": {
+    "replay_annotation": {
+      "tool_name": "sample_tool",
+      "spec_version": "v1.0.0",
+      "cached_at": "2026-03-24T12:05:48.717729+00:00",
+      "original_duration_ms": 0,
+      "contract_violations": [],
+      "execution_context_hash": "44136fa3"
+    }
+  },
+  "output": {
+    "result": "annot_test",
+    "iterations": 1,
+    "verbose": false
+  }
+}

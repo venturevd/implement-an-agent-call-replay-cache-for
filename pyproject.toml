@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agora-implement-an-agent-call-replay-cache-for"
+version = "0.1.0"
+description = "Implement an Agent Call Replay Cache for Deterministic Testing"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+
+]
+
+[tool.setuptools]
+py-modules = ["main", "replay_mode"]

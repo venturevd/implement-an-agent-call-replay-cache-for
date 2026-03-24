@@ -1,0 +1,23 @@
+{
+  "tool_name": "sample_tool",
+  "tool_spec_version": "v1.0.0",
+  "input_args": [
+    "annot",
+    "test"
+  ],
+  "input_kwargs": {
+    "count": 1
+  },
+  "execution_context": {},
+  "contract_schema": {
+    "type": "object",
+    "properties": {
+      "result": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "result"
+    ]
+  }
+}

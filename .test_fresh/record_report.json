@@ -1,0 +1,13 @@
+{
+  "cache_hit": false,
+  "was_replayed": false,
+  "cache_key": "ae7ec06c42604b1a",
+  "duration_ms": 0,
+  "contract_valid": null,
+  "contract_violations": [],
+  "annotations": {},
+  "output": {
+    "echo": "Hello from replay cache test",
+    "status": "success"
+  }
+}

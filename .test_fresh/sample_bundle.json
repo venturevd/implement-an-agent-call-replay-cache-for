@@ -1,0 +1,6 @@
+{
+  "tool_name": "sample_tool",
+  "tool_spec_version": "v1.0.0",
+  "input_kwargs": {"message": "Hello World"},
+  "execution_context": {"model": "test-model"}
+}
